@@ -18,11 +18,14 @@
 
 #include "IGraphicsLinux.h"
 
+#include "IGraphicsLinuxXSettings.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -195,6 +198,83 @@ bool SpawnProcess(const char* program, const char* arg)
   waitpid(pid, &status, 0);
 
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// MARK: - Screen scale (HiDPI / fractional scaling through XWayland)
+
+constexpr float kDefaultXftDpi = 96.f;
+
+float ScaleFromDpi(float dpi)
+{
+  if (!(dpi > 0.f))
+    return 1.f;
+
+  return std::clamp(dpi / kDefaultXftDpi, 1.0f, 4.0f);
+}
+
+// The desktop publishes its scale as XSETTINGS' Xft.dpi on the root window (GDK's rule).
+// Returns 0 when there is no XSETTINGS manager: plain X11 setups usually have none, and
+// their scale is 1.
+float ReadXSettingsScale(Display* dpy, int screen)
+{
+  const Atom atom = XInternAtom(dpy, "_XSETTINGS_SETTINGS", True);
+
+  if (atom == None)
+    return 0.f;
+
+  Atom actualType = None;
+  int actualFormat = 0;
+  unsigned long nItems = 0, bytesAfter = 0;
+  unsigned char* prop = nullptr;
+
+  if (XGetWindowProperty(dpy, RootWindow(dpy, screen), atom, 0, 8192, False, atom, &actualType, &actualFormat,
+                         &nItems, &bytesAfter, &prop) != Success || !prop)
+    return 0.f;
+
+  float scale = 0.f;
+
+  // nItems counts items of actualFormat bits, and the property is format 8, so bytes.
+  if (actualFormat == 8)
+  {
+    const int dpi = XSettings::ParseXftDpi(prop, nItems);
+
+    // Only a plausible dpi: a desynced parse must not pick a random integer as a scale.
+    if (dpi >= 48 && dpi <= 768)
+      scale = ScaleFromDpi(static_cast<float>(dpi));
+  }
+
+  XFree(prop);
+  return scale;
+}
+
+// The scale the editor should render at, in decreasing order of authority: a test or
+// user override, the desktop's XSETTINGS, and finally X resources (what `xrdb` set).
+float DetectedScreenScale(Display* dpy, int screen)
+{
+  if (const char* forced = getenv("VOLUM_SCREEN_SCALE"))
+  {
+    char* end = nullptr;
+    const float value = strtof(forced, &end);
+
+    if (end != forced && *end == '\0' && value >= 0.5f && value <= 8.f)
+      return value;
+  }
+
+  float scale = ReadXSettingsScale(dpy, screen);
+
+  if (scale <= 0.f)
+  {
+    if (const char* resource = XGetDefault(dpy, "Xft", "dpi"))
+    {
+      char* end = nullptr;
+      const float dpi = strtof(resource, &end);
+
+      if (end != resource && dpi >= 48.f && dpi <= 768.f)
+        scale = ScaleFromDpi(dpi);
+    }
+  }
+
+  return scale > 0.f ? scale : 1.f;
 }
 
 } // namespace
@@ -512,6 +592,15 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   Display* dpy = static_cast<Display*>(mDisplay);
   mScreen = DefaultScreen(dpy);
   mRootWindow = static_cast<unsigned long>(RootWindow(dpy, mScreen));
+
+  // A fractional-scaling desktop (XWayland) does not scale what we draw, so the editor
+  // has to render at the desktop's own scale, the way GDK clients do: read it once, at
+  // window open, and let PixelWidth()/PixelHeight() and the mouse mapping flow from it
+  // through GetPlatformWindowScale(). Applied before the window exists, so nothing tries
+  // to resize anything yet; the SetScreenScale() inside the UI roop re-applies it once
+  // the draw context is up.
+  mScreenScale *= DetectedScreenScale(dpy, mScreen);
+
   mParentWindow = pParent ? static_cast<unsigned long>(reinterpret_cast<uintptr_t>(pParent)) : mRootWindow;
   mEmbedded = (pParent != nullptr) && (mParentWindow != mRootWindow);
 
