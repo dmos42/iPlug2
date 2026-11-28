@@ -599,7 +599,7 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   // through GetPlatformWindowScale(). Applied before the window exists, so nothing tries
   // to resize anything yet; the SetScreenScale() inside the UI roop re-applies it once
   // the draw context is up.
-  mScreenScale *= DetectedScreenScale(dpy, mScreen);
+  SetDetectedScreenScale(GetScreenScale() * DetectedScreenScale(dpy, mScreen));
 
   mParentWindow = pParent ? static_cast<unsigned long>(reinterpret_cast<uintptr_t>(pParent)) : mRootWindow;
   mEmbedded = (pParent != nullptr) && (mParentWindow != mRootWindow);

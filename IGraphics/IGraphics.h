@@ -1680,6 +1680,11 @@ public:
   void ClearGestureRegions();
 
 protected:
+  /** For platform layers that detect the display's scale themselves (Linux: the desktop's
+   * Xft.dpi through XWayland): sets the scale without the platform resize the public
+   * SetScreenScale() performs, so a platform layer can apply it before its window exists. */
+  void SetDetectedScreenScale(float scale) { mScreenScale = scale; }
+
   /** Drawing API method to load a bitmap, called internally
    * @param fileNameOrResID A CString absolute path or resource ID
    * @param scale Integer to identify the scale of the resource, for multi-scale bitmaps
