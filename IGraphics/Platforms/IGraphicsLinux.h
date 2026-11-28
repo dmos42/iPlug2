@@ -44,6 +44,7 @@ BEGIN_IPLUG_NAMESPACE
 BEGIN_IGRAPHICS_NAMESPACE
 
 class LinuxMessageBoxControl;
+class WaylandEditor;
 
 /** IGraphics platform class for Linux (X11 / XWayland + GLX).
  * @ingroup PlatformClasses */
@@ -62,9 +63,9 @@ public:
   IRECT GetMessageBoxButtonRect(int index) const;
   void* OpenWindow(void* pParent) override;
   void CloseWindow() override;
-  bool WindowIsOpen() override { return mXWindow != 0; }
-  void* GetWindow() override { return reinterpret_cast<void*>(mXWindow); }
-  const char* GetPlatformAPIStr() override { return "x11"; }
+  bool WindowIsOpen() override;
+  void* GetWindow() override;
+  const char* GetPlatformAPIStr() override;
 
   void PlatformResize(bool parentHasResized) override;
   void DrawResize() override;
@@ -211,6 +212,13 @@ private:
   unsigned long mClipWindow = 0;     // Window
   std::string mClipReply;
   bool mClipReplyDone = false;
+
+  // The native Wayland layer, for an editor opened with no parent on a Wayland
+  // session. Null when this editor is an X11/XEmbed window. Owned here, work
+  // done on the UI thread it spawns; see IGraphicsWayland.h.
+  WaylandEditor* mWayland = nullptr;
+
+  friend class WaylandEditor;
 };
 
 END_IGRAPHICS_NAMESPACE

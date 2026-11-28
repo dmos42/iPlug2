@@ -40,6 +40,10 @@
 #include "IPopupMenuControl.h"
 #include "IPlugTimer.h"
 
+#if defined IGRAPHICS_LINUX_WAYLAND
+#include "IGraphicsWayland.h"
+#endif
+
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -451,6 +455,14 @@ void IGraphicsLinux::CreateGLContext()
 
 void IGraphicsLinux::DestroyGLContext()
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->DestroyGLContext();
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy)
     return;
@@ -472,6 +484,11 @@ void IGraphicsLinux::ActivateGLContext()
 
 bool IGraphicsLinux::TakeGLContext()
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+    return mWayland->TakeGLContext();
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy || !mGLXContext || !mXWindow)
     return false;
@@ -546,6 +563,14 @@ void IGraphicsLinux::WarnThrottled(const char* what)
 
 void IGraphicsLinux::DeactivateGLContext()
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->DeactivateGLContext();
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (dpy && mGLXContext && mGLCurrent)
   {
@@ -571,8 +596,61 @@ static int IgnoreXError(Display* dpy, XErrorEvent* ev)
   return 0;
 }
 
+bool IGraphicsLinux::WindowIsOpen()
+{
+#if defined IGRAPHICS_LINUX_WAYLAND
+  return mXWindow != 0 || mWayland != nullptr;
+#else
+  return mXWindow != 0;
+#endif
+}
+
+void* IGraphicsLinux::GetWindow()
+{
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+    return mWayland->mSurface;
+#endif
+  return reinterpret_cast<void*>(mXWindow);
+}
+
+const char* IGraphicsLinux::GetPlatformAPIStr()
+{
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+    return "wayland";
+#endif
+  return "x11";
+}
+
 void* IGraphicsLinux::OpenWindow(void* pParent)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  // The dispatch rule: a parent pointer is a host container, whatever the
+  // session is, and stays X11/XEmbed; a parentless editor on a Wayland session
+  // - the stand-alone - goes native, and falls back to X11/XWayland if the
+  // attempt fails, because no window at all is worse than a translated one.
+  if (WaylandEditor::ShouldUseWayland(pParent))
+  {
+    mWayland = new WaylandEditor(this);
+    mUIThreadRun = true;
+    mUIThread = std::thread([this] { mWayland->UIRoop(); });
+
+    const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+
+    while (!mWayland->Ready() && !mWayland->ConnectFailed() && std::chrono::steady_clock::now() < readyDeadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+
+    if (mWayland->Ready())
+      return GetWindow();
+
+    StopUIThread();
+    delete mWayland;
+    mWayland = nullptr;
+    DBGMSG("IGraphicsLinux: the Wayland editor failed, falling back to X11/XWayland\n");
+  }
+#endif
+
   if (mXWindow)
     return GetWindow();
 
@@ -755,6 +833,19 @@ void IGraphicsLinux::DestroyWindow()
 
 void IGraphicsLinux::CloseWindow()
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    HideMessageBox();
+    StopUIThread();
+    OnViewDestroyed();
+    DestroyGLContext();
+    delete mWayland;
+    mWayland = nullptr;
+    return;
+  }
+#endif
+
   if (mDisplay && mPrevXErrorHandler)
   {
     XSetErrorHandler(reinterpret_cast<XErrorHandler>(mPrevXErrorHandler));
@@ -776,6 +867,14 @@ void IGraphicsLinux::CloseWindow()
 
 void IGraphicsLinux::PlatformResize(bool parentHasResized)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->PlatformResize(parentHasResized);
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy || !mXWindow)
     return;
@@ -1023,6 +1122,14 @@ void IGraphicsLinux::OnDisplayTimer()
 // read here, before the swap, instead.
 void IGraphicsLinux::CaptureFrameIfNeeded()
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->CaptureFrameIfNeeded();
+    return;
+  }
+#endif
+
   static const char* prefix = getenv("VOLUM_LINUX_CAPTURE");
   static const int kFramesToGrab[3] = { 20, 60, 120 };
   static int nextGrab = 0;
@@ -1317,6 +1424,14 @@ bool IGraphicsLinux::HandleEvent(void* pEvent)
 
 void IGraphicsLinux::GetMouseLocation(float& x, float& y) const
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->GetMouseLocation(x, y);
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
 
   if (dpy && mXWindow)
@@ -1375,6 +1490,11 @@ unsigned long IGraphicsLinux::CursorFor(ECursor cursorType)
 
 ECursor IGraphicsLinux::SetMouseCursor(ECursor cursorType)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+    return mWayland->SetMouseCursor(cursorType);
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   const ECursor previous = mCursorType;
   mCursorType = cursorType;
@@ -1390,6 +1510,14 @@ ECursor IGraphicsLinux::SetMouseCursor(ECursor cursorType)
 
 void IGraphicsLinux::HideMouseCursor(bool hide, bool lock)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->HideMouseCursor(hide, lock);
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy || !mXWindow || mCursorHidden == hide)
     return;
@@ -1424,6 +1552,14 @@ void IGraphicsLinux::HideMouseCursor(bool hide, bool lock)
 
 void IGraphicsLinux::MoveMouseCursor(float x, float y)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    mWayland->MoveMouseCursor(x, y);
+    return;
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy || !mXWindow)
     return;
@@ -2193,6 +2329,11 @@ void IGraphicsLinux::ServeClipboardRequest(void* pRequestEvent)
 
 bool IGraphicsLinux::SetTextInClipboard(const char* str)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+    return mWayland->SetTextInClipboard(str);
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   if (!dpy || !mXWindow || !str)
     return false;
@@ -2237,6 +2378,14 @@ void IGraphicsLinux::ReadClipboardReply(void* pEvent)
 
 bool IGraphicsLinux::GetTextFromClipboard(WDL_String& str)
 {
+#if defined IGRAPHICS_LINUX_WAYLAND
+  if (mWayland)
+  {
+    str.Set("");
+    return mWayland->GetTextFromClipboard(str);
+  }
+#endif
+
   Display* dpy = static_cast<Display*>(mDisplay);
   str.Set("");
 

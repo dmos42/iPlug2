@@ -1858,6 +1858,9 @@ protected:
   friend class IGraphicsLiveEdit;
   friend class ICornerResizerControl;
   friend class ITextEntryControl;
+  /** Linux only; the native Wayland editor window applies scales through the same
+   * entry points the X11 layer uses. The class only exists on Linux Wayland builds. */
+  friend class WaylandEditor;
   
   std::stack<ILayer*> mLayers;
 
