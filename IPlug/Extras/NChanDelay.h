@@ -33,7 +33,11 @@ public:
 
   void ClearBuffer()
   {
-    memset(mBuffer.Get(), 0, mNInChans * mDTSamples * sizeof(T));
+    // A zero-latency line leaves the buffer empty and Get() null; memset(p, 0, 0) is
+    // undefined on a null first argument even with a zero size, and UBSan flags it on
+    // every plug-in load that has no latency to compensate.
+    if (mNInChans > 0 && mDTSamples > 0)
+      memset(mBuffer.Get(), 0, mNInChans * mDTSamples * sizeof(T));
   }
 
   void ProcessBlock(T** inputs, T** outputs, int nFrames)
