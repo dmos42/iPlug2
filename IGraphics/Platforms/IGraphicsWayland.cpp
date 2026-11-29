@@ -935,19 +935,56 @@ bool WaylandEditor::UIRoop()
   if (testResize)
     sscanf(testResize, "%ld:%ldx%ld", &resizeAt, &resizeW, &resizeH);
 
+  const char* testClose = getenv("VOLUM_WL_TEST_CLOSE");
+  const long closeAt = testClose ? strtol(testClose, nullptr, 10) : 0;
+
+  // VOLUM_WL_TEST_DRAG=<seconds>:<w>x<h>[:<steps>] stands in for a compositor's interactive
+  // title-bar drag: <steps> configures (60 by default) fired at frame pace, each one a little
+  // closer to <w>x<h>, starting from the size the editor opened with.
+  long dragAt = 0, dragW = 0, dragH = 0, dragSteps = 60;
+  const char* testDrag = getenv("VOLUM_WL_TEST_DRAG");
+
+  if (testDrag)
+    sscanf(testDrag, "%ld:%ldx%ld:%ld", &dragAt, &dragW, &dragH, &dragSteps);
+
+  long dragDone = 0;
+  const int mStartLogicalWidth = mLogicalWidth, mStartLogicalHeight = mLogicalHeight;
+
   const auto runStart = std::chrono::steady_clock::now();
-  bool didMaximize = false, didResize = false;
+  bool didMaximize = false, didResize = false, didClose = false;
+  long heartbeats = 0;
+  const bool kHeartbeat = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
 
   while (mG->mUIThreadRun && !mWindowClosed)
   {
+    if (kHeartbeat && ++heartbeats % 300 == 0)
+      fprintf(stderr, "[beat] iteration %ld\n", heartbeats);
     PumpEvents(framePeriod.count());
     OnDisplayTimer();
 
+    if (closeAt > 0 && !didClose && mToplevel &&
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= closeAt)
+    {
+      fprintf(stderr, "[test] toplevel close\n");
+      ToplevelClose(this, mToplevel);
+      didClose = true;
+    }
+
+    const long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - runStart).count();
+
+    if (dragAt > 0 && dragDone < dragSteps && mToplevel && elapsed >= dragAt * 1000L)
+    {
+      // Interpolate from the opening logical size to the drag target, one configure per frame.
+      const long step = dragDone + 1;
+      const long w = mStartLogicalWidth + (dragW - mStartLogicalWidth) * step / dragSteps;
+      const long h = mStartLogicalHeight + (dragH - mStartLogicalHeight) * step / dragSteps;
+      ToplevelResized(static_cast<int>(w), static_cast<int>(h));
+      ++dragDone;
+    }
+
     if ((maximizeAt > 0 || resizeAt > 0) && !didMaximize)
     {
-      const long elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count();
-
-      if (maximizeAt > 0 && mToplevel && elapsed >= maximizeAt)
+      if (maximizeAt > 0 && mToplevel && elapsed >= maximizeAt * 1000L)
       {
         fprintf(stderr, "[test] xdg_toplevel_set_maximized\n");
         xdg_toplevel_set_maximized(mToplevel);
@@ -955,7 +992,7 @@ bool WaylandEditor::UIRoop()
         didMaximize = true;
       }
 
-      if (resizeAt > 0 && !didResize && elapsed >= resizeAt)
+      if (resizeAt > 0 && !didResize && elapsed >= resizeAt * 1000L)
       {
         fprintf(stderr, "[test] configure %ld x %ld\n", resizeW, resizeH);
         ToplevelResized(static_cast<int>(resizeW), static_cast<int>(resizeH));
@@ -977,10 +1014,21 @@ void WaylandEditor::PumpEvents(int timeoutMs)
   if (!mDisplay)
     return;
 
+  static const bool kPumpBeat = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
+  static int pumpCalls = 0;
+  const bool beatThisCall = kPumpBeat && (++pumpCalls % 50 == 0);
+  int beatSpins = 0;
+
   wl_display_dispatch_pending(mDisplay);
 
   while (wl_display_prepare_read(mDisplay) != 0)
+  {
+    ++beatSpins;
     wl_display_dispatch_pending(mDisplay);
+  }
+
+  if (beatThisCall)
+    fprintf(stderr, "[pump] call %d spins %d\n", pumpCalls, beatSpins);
 
   if (wl_display_flush(mDisplay) < 0 && errno != EAGAIN)
   {
@@ -993,6 +1041,9 @@ void WaylandEditor::PumpEvents(int timeoutMs)
 
   struct pollfd pfd = { wl_display_get_fd(mDisplay), POLLIN, 0 };
   const int ret = poll(&pfd, 1, timeoutMs);
+
+  if (beatThisCall)
+    fprintf(stderr, "[pump] call %d poll -> %d\n", pumpCalls, ret);
 
   if (ret > 0)
   {
@@ -1865,9 +1916,20 @@ void WaylandEditor::OnDisplayTimer()
   if (!TakeGLContext())
     return;
 
+  static const bool kSwapBeat = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
+  static int swaps = 0;
+  const bool beatThisSwap = kSwapBeat && (++swaps % 50 == 0);
+
+  if (beatThisSwap)
+    fprintf(stderr, "[swap] swap %d begin\n", swaps);
+
   mG->Draw(rects);
   CaptureFrameIfNeeded();
   eglSwapBuffers(static_cast<EGLDisplay>(mEglDisplay), static_cast<EGLSurface>(mEglSurface));
+
+  if (beatThisSwap)
+    fprintf(stderr, "[swap] swap %d done\n", swaps);
+
   DeactivateGLContext();
 }
 
