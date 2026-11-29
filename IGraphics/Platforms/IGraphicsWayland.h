@@ -97,7 +97,7 @@ public:
   void CaptureFrameIfNeeded();
 
   /** The compositor closed the window (title bar close button). */
-  bool WindowClosed() const { return mWindowClosed; }
+  bool WindowClosed() const { return mWindowClosed.load(std::memory_order_relaxed); }
   /** The UI thread finished connecting and the surface is live. */
   bool Ready() const { return mReady; }
   /** Connecting failed; the caller falls back to X11. */
@@ -228,13 +228,10 @@ private:
   // Wheel, accumulated between frame events (a detent is 10 axis units; the
   // discrete event, when the compositor sends one, is exact).
   double mWheelValue = 0.0, mWheelDiscrete = 0.0;
-  uint32_t mAxisSource = 0;
 
   // Cursor
   void* mCursorTheme = nullptr; // wl_cursor_theme*
   wl_surface* mCursorSurface = nullptr;
-  wl_buffer* mCursorBuffer = nullptr; // the themed image's buffer, owned by the theme
-  int mCursorHotspotX = 0, mCursorHotspotY = 0;
   int mCursorThemeScale = 0;
   wl_shm_pool* mBlankPool = nullptr;   // the 1x1 transparent buffer a hidden cursor shows
   wl_buffer* mBlankBuffer = nullptr;
@@ -247,7 +244,6 @@ private:
   wl_data_source* mDataSource = nullptr;
   wl_data_offer* mSelectionOffer = nullptr;
   std::string mClipText;
-  std::string mOfferMimes;
   bool mOfferHasUtf8 = false;
   bool mOfferHasPlain = false;
   uint32_t mLastSerial = 0;
@@ -260,7 +256,7 @@ private:
   int mLogicalWidth = 0, mLogicalHeight = 0;
   int mPendingWidth = 0, mPendingHeight = 0; // newest configure, exact, until its buffer commits
   bool mConfigured = false;
-  bool mWindowClosed = false;
+  std::atomic<bool> mWindowClosed{false};
 
   // Double-click detection, the same rule the X11 layer applies.
   uint32_t mLastClickTime = 0;
