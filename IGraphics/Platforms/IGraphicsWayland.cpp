@@ -921,10 +921,47 @@ bool WaylandEditor::UIRoop()
   gTopLevelEditorOpen = 1;
   mReady = true;
 
+  // VoLum test instrumentation for the compositor-driven resize path, which no mouse can reach
+  // headlessly. VOLUM_WL_TEST_MAXIMIZE=<seconds> asks the compositor to maximize the toplevel that
+  // long after the editor opens (a real configure; shells that ignore maximize, e.g. kiosk, never
+  // send one). VOLUM_WL_TEST_RESIZE=<seconds>:<w>x<h> applies a toplevel configure of that logical
+  // size at that time, standing in for the compositor under shells that never resize the window.
+  const char* testMaximize = getenv("VOLUM_WL_TEST_MAXIMIZE");
+  const long maximizeAt = testMaximize ? strtol(testMaximize, nullptr, 10) : 0;
+
+  long resizeAt = 0, resizeW = 0, resizeH = 0;
+  const char* testResize = getenv("VOLUM_WL_TEST_RESIZE");
+
+  if (testResize)
+    sscanf(testResize, "%ld:%ldx%ld", &resizeAt, &resizeW, &resizeH);
+
+  const auto runStart = std::chrono::steady_clock::now();
+  bool didMaximize = false, didResize = false;
+
   while (mG->mUIThreadRun && !mWindowClosed)
   {
     PumpEvents(framePeriod.count());
     OnDisplayTimer();
+
+    if ((maximizeAt > 0 || resizeAt > 0) && !didMaximize)
+    {
+      const long elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count();
+
+      if (maximizeAt > 0 && mToplevel && elapsed >= maximizeAt)
+      {
+        fprintf(stderr, "[test] xdg_toplevel_set_maximized\n");
+        xdg_toplevel_set_maximized(mToplevel);
+        wl_display_flush(mDisplay);
+        didMaximize = true;
+      }
+
+      if (resizeAt > 0 && !didResize && elapsed >= resizeAt)
+      {
+        fprintf(stderr, "[test] configure %ld x %ld\n", resizeW, resizeH);
+        ToplevelResized(static_cast<int>(resizeW), static_cast<int>(resizeH));
+        didResize = true;
+      }
+    }
   }
 
   gTopLevelEditorOpen = 0;
@@ -1082,26 +1119,54 @@ void WaylandEditor::ToplevelConfigure(void* data, xdg_toplevel* toplevel, int32_
                                       wl_array* states)
 {
   WaylandEditor* self = static_cast<WaylandEditor*>(data);
+  self->ToplevelResized(width, height);
+}
 
+void WaylandEditor::ToplevelResized(int width, int height)
+{
   if (width <= 0 || height <= 0)
     return; // a state change with no size attached; our size stands
 
-  if (width == self->mLogicalWidth && height == self->mLogicalHeight)
+  if (width == mLogicalWidth && height == mLogicalHeight)
     return;
 
-  self->mLogicalWidth = width;
-  self->mLogicalHeight = height;
+  const float oldW = static_cast<float>(mLogicalWidth);
+  const float oldH = static_cast<float>(mLogicalHeight);
 
-  // The compositor (or the user at the title bar) sized the window: push that
-  // through the graphics class the way the X11 layer pushes a ConfigureNotify,
-  // without asking the platform to resize the window again. Surface-space
-  // pixels are the buffer divided by the session scale, so the editor size
-  // comes out in the same units the X11 path computes from its pixel size.
-  const float surfaceW = static_cast<float>(width) * self->mSessionScale;
-  const float surfaceH = static_cast<float>(height) * self->mSessionScale;
+  mLogicalWidth = width;
+  mLogicalHeight = height;
 
-  self->mG->Resize(static_cast<int>(surfaceW / self->mG->GetScreenScale() + 0.5f),
-                   static_cast<int>(surfaceH / self->mG->GetScreenScale() + 0.5f), self->mG->GetDrawScale(), false);
+  if (oldW <= 0.f || oldH <= 0.f)
+    return; // nothing to scale from yet; the next configure will
+
+  // VoLum: the compositor (or the user at the title bar) sized the window. Like the corner resizer in
+  // Scale mode, keep the editor's size and turn the size change into a draw scale change - the same
+  // ratio the window grew by, the smaller of the two axes - so the UI follows the window instead of
+  // leaving design-size content floating in the enlarged frame.
+  const float drawScale = mG->GetDrawScale();
+  const float newScale =
+    oldW > 0.f && oldH > 0.f
+      ? drawScale * std::min(static_cast<float>(width) / oldW, static_cast<float>(height) / oldH)
+      : 0.f; // no size of ours to ratio against yet
+
+  if (newScale <= 0.f || std::fabs(newScale - drawScale) < 0.001f)
+  {
+    // The first size-attached configure (before any size of ours exists), an aspect-only change, or
+    // a scale clipped elsewhere: keep the draw scale and resize the editor to the window the way the
+    // X11 layer pushes a ConfigureNotify, without asking the platform to resize the window again.
+    // Surface-space pixels are the buffer divided by the session scale, so the editor size comes out
+    // in the same units the X11 path computes.
+    const float surfaceW = static_cast<float>(width) * mSessionScale;
+    const float surfaceH = static_cast<float>(height) * mSessionScale;
+
+    mG->Resize(static_cast<int>(surfaceW / mG->GetScreenScale() + 0.5f),
+               static_cast<int>(surfaceH / mG->GetScreenScale() + 0.5f), mG->GetDrawScale(), false);
+    return;
+  }
+
+  // Coalesced to the frame tick exactly like a corner-resizer drag, so the burst of configures that
+  // comes with an interactive title-bar drag applies one paced resize per frame.
+  mG->QueuePlatformResize(mG->Width(), mG->Height(), newScale);
 }
 
 void WaylandEditor::ToplevelClose(void* data, xdg_toplevel* toplevel)

@@ -168,6 +168,7 @@ private:
   void Disconnect();
   void PumpEvents(int timeoutMs);
   void ApplyScale(float sessionScale);
+  void ToplevelResized(int width, int height);
   void FlushWheel();
   void HandleKey(uint32_t keycode, uint32_t state);
   void HandlePointerButton(uint32_t serial, uint32_t time, uint32_t button, uint32_t state);

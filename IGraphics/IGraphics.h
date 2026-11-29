@@ -1557,6 +1557,11 @@ public:
   /** VoLum: apply a pending corner-resizer drag target, coalesced to the frame tick (see IsDirty). */
   void FlushDragResize();
 
+  /** VoLum: queue a resize target on behalf of the platform layer, for when the native window was
+   * resized behind the UI (a compositor configure, a WM's ConfigureNotify). Applied on the next frame
+   * tick exactly like a corner-resizer drag (see OnDragResize), pacing the window resize + redraw. */
+  void QueuePlatformResize(int w, int h, float scale);
+
   /** Called by the platform class if the view changes to dark/light mode
    * @param appearance Light/Dark mode */
   void OnAppearanceChanged(EUIAppearance appearance);

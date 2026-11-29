@@ -1491,6 +1491,14 @@ void IGraphics::FlushDragResize()
   Resize(mDragResizeW, mDragResizeH, mDragResizeScale);
 }
 
+void IGraphics::QueuePlatformResize(int w, int h, float scale)
+{
+  mDragResizeW = w;
+  mDragResizeH = h;
+  mDragResizeScale = scale;
+  mDragResizePending = true;
+}
+
 void IGraphics::OnAppearanceChanged(EUIAppearance appearance)
 {
   if (mAppearanceChangedFunc)

@@ -1235,13 +1235,43 @@ bool IGraphicsLinux::HandleEvent(void* pEvent)
 
       if (w > 0 && h > 0 && (w != mLastWidth || h != mLastHeight))
       {
+        const float oldW = static_cast<float>(mLastWidth);
+        const float oldH = static_cast<float>(mLastHeight);
+
         mLastWidth = w;
         mLastHeight = h;
 
-        // The host sized our window: push that through the graphics class without asking
-        // the platform to resize the window again (Resize()'s platform step would loop).
-        Resize(static_cast<int>(w / GetPlatformWindowScale()), static_cast<int>(h / GetPlatformWindowScale()),
-               GetDrawScale(), false);
+        if (oldW <= 0.f || oldH <= 0.f)
+          break;
+
+        // VoLum: the WM sized our window (maximize, tiling, a drag at the title bar). Like the corner
+        // resizer in Scale mode, turn the size change into a draw scale change - the same ratio the
+        // window grew by, the smaller of the two axes - so the UI follows the window instead of
+        // leaving design-size content floating in the enlarged frame. GLX draws into the window
+        // itself, so unlike the Wayland path (where a viewport decouples the two) the editor's size
+        // has to absorb the aspect difference: the size handed to Resize() is what makes the buffer
+        // come out at exactly the window's pixels, and PlatformResize()'s XResizeWindow() becomes the
+        // no-op the WM already fulfilled.
+        const float drawScale = GetDrawScale();
+        const float newScale = drawScale * std::min(static_cast<float>(w) / oldW, static_cast<float>(h) / oldH);
+
+        if (std::fabs(newScale - drawScale) < 0.001f)
+        {
+          // Aspect-only change (or the scale is clipped elsewhere): keep the draw scale and resize the
+          // editor to the window without asking the platform to resize the window again (Resize()'s
+          // platform step would loop).
+          Resize(static_cast<int>(w / GetPlatformWindowScale()), static_cast<int>(h / GetPlatformWindowScale()),
+                 GetDrawScale(), false);
+        }
+        else
+        {
+          const float pixelsPerEditor = newScale * GetPlatformWindowScale();
+
+          // Coalesced to the frame tick exactly like a corner-resizer drag, so the configure stream of
+          // an interactive WM resize applies one paced resize per frame.
+          QueuePlatformResize(static_cast<int>(w / pixelsPerEditor + 0.5f),
+                              static_cast<int>(h / pixelsPerEditor + 0.5f), newScale);
+        }
       }
       break;
     }
