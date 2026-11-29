@@ -599,6 +599,15 @@ bool WaylandEditor::Connect()
   mLogicalWidth = std::max(1, static_cast<int>(std::lround(static_cast<double>(mG->WindowWidth()) * mInitialScale)));
   mLogicalHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(mG->WindowHeight()) * mInitialScale)));
 
+  // VoLum: the stand-alone window keeps the size the editor opens with. min =
+  // max tells the compositor not to offer interactive resizing - the edges and
+  // the maximize button become no-ops - so the surface the editor commits is
+  // always the window the compositor shows. The size still moves when the
+  // editor itself changes it (the corner resizer): PlatformResize() re-locks
+  // the new logical size before the buffer goes out.
+  xdg_toplevel_set_min_size(mToplevel, mLogicalWidth, mLogicalHeight);
+  xdg_toplevel_set_max_size(mToplevel, mLogicalWidth, mLogicalHeight);
+
   const double renderScale = SessionRenderScale(*this);
   const int bufferWidth = std::max(1, static_cast<int>(std::lround(mLogicalWidth * renderScale)));
   const int bufferHeight = std::max(1, static_cast<int>(std::lround(mLogicalHeight * renderScale)));
@@ -1136,6 +1145,12 @@ void WaylandEditor::PlatformResize(bool parentHasResized)
   if (!mSurface || !mEglWindow)
     return;
 
+  // Whatever the buffer turns out to be, the toplevel is re-locked to the
+  // logical size it commits at, so the corner resizer's size changes move the
+  // lock while the compositor's own proposals stay out.
+  const int lockedWidth = mLogicalWidth;
+  const int lockedHeight = mLogicalHeight;
+
   // The buffer tracks what the draw layer expects: platform pixels, the way
   // GLX's drawable does on X11. The visible size is separate - the viewport
   // destination when fractional scaling is in play, the buffer scale otherwise.
@@ -1188,6 +1203,12 @@ void WaylandEditor::PlatformResize(bool parentHasResized)
     wl_surface_set_buffer_scale(mSurface, BufferScaleRounded(*this));
     mLogicalWidth = std::max(1, static_cast<int>(std::lround(bufferWidth / SessionRenderScale(*this))));
     mLogicalHeight = std::max(1, static_cast<int>(std::lround(bufferHeight / SessionRenderScale(*this))));
+  }
+
+  if (mToplevel && (mLogicalWidth != lockedWidth || mLogicalHeight != lockedHeight))
+  {
+    xdg_toplevel_set_min_size(mToplevel, mLogicalWidth, mLogicalHeight);
+    xdg_toplevel_set_max_size(mToplevel, mLogicalWidth, mLogicalHeight);
   }
 }
 
