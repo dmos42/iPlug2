@@ -1137,7 +1137,9 @@ void IGraphicsLinux::OnDisplayTimer()
   Draw(rects);
   CaptureFrameIfNeeded();
   glXSwapBuffers(dpy, static_cast<GLXDrawable>(mXWindow));
-  DeactivateGLContext();
+
+  // Same rule as the Wayland layer: the UI thread owns the context, keep it
+  // current between frames - one glXMakeCurrent at the first frame, none after.
 }
 
 // Optional frame dump for the Linux test harness: VOLUM_LINUX_CAPTURE=/tmp/frame writes
