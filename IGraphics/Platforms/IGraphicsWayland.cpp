@@ -1149,14 +1149,27 @@ void WaylandEditor::PlatformResize(bool parentHasResized)
 
   if (mViewport)
   {
-    // The destination describes the buffer being committed, not the newest
-    // configure: a configure that lands between the queue and this flush would
-    // otherwise have the viewport promise the compositor a size the buffer does
-    // not hold, and KWin keeps its window at the proposal with the older surface
-    // floating inside it. mLogical follows the commit, so the echo guard in
+    // The destination must be the compositor's proposal EXACTLY - xdg_shell
+    // validates the surface geometry against the configured state (weston kills
+    // the connection on a 1 px mismatch, KWin letterboxes) - so it comes from
+    // the pending configure, not from the buffer: the editor's integer rounding
+    // loses that last pixel. A configure landing between the queue and this
+    // flush cannot leak either: the pending proposal is what this buffer was
+    // sized for. mLogical follows the commit, so the echo guard in
     // ToplevelResized() compares against the size actually on screen.
-    const int destWidth = std::max(1, static_cast<int>(std::lround(static_cast<double>(bufferWidth) / mSessionScale)));
-    const int destHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(bufferHeight) / mSessionScale)));
+    int destWidth, destHeight;
+    if (mPendingWidth > 0 && mPendingHeight > 0)
+    {
+      destWidth = mPendingWidth;
+      destHeight = mPendingHeight;
+    }
+    else
+    {
+      destWidth = std::max(1, static_cast<int>(std::lround(static_cast<double>(mG->WindowWidth()) * mInitialScale)));
+      destHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(mG->WindowHeight()) * mInitialScale)));
+    }
+    mPendingWidth = 0;
+    mPendingHeight = 0;
     wp_viewport_set_destination(mViewport, destWidth, destHeight);
     mLogicalWidth = destWidth;
     mLogicalHeight = destHeight;
@@ -1249,6 +1262,8 @@ void WaylandEditor::ToplevelResized(int width, int height)
     const float surfaceH = static_cast<float>(height) * mSessionScale;
     const float editorUnitsPerSurfacePixel = mG->GetDrawScale() * mG->GetScreenScale();
 
+    mPendingWidth = width;
+    mPendingHeight = height;
     mG->Resize(static_cast<int>(surfaceW / editorUnitsPerSurfacePixel + 0.5f),
                static_cast<int>(surfaceH / editorUnitsPerSurfacePixel + 0.5f), mG->GetDrawScale(), false);
     return;
@@ -1264,6 +1279,8 @@ void WaylandEditor::ToplevelResized(int width, int height)
 
   if (kTestLog)
     fprintf(stderr, "[resize] queue platform resize scale=%.4f (editor %d x %d)\n", newScale, editorW, editorH);
+  mPendingWidth = width;
+  mPendingHeight = height;
   mG->QueuePlatformResize(editorW, editorH, newScale);
 }
 

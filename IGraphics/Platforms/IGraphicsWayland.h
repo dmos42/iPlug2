@@ -258,6 +258,7 @@ private:
   float mSessionScale = 1.f;       // what the session says now
   float mInitialScale = 1.f;       // the plug-in scale at construction; kept absolute across updates
   int mLogicalWidth = 0, mLogicalHeight = 0;
+  int mPendingWidth = 0, mPendingHeight = 0; // newest configure, exact, until its buffer commits
   bool mConfigured = false;
   bool mWindowClosed = false;
 
