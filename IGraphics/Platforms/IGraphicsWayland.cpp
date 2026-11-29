@@ -1178,7 +1178,8 @@ void WaylandEditor::ToplevelConfigure(void* data, xdg_toplevel* toplevel, int32_
 
 void WaylandEditor::ToplevelResized(int width, int height)
 {
-  static const bool kTestLog = getenv("VOLUM_WL_TEST_MAXIMIZE") || getenv("VOLUM_WL_TEST_RESIZE");
+  static const bool kTestLog = getenv("VOLUM_WL_TEST_MAXIMIZE") || getenv("VOLUM_WL_TEST_RESIZE") ||
+                               getenv("VOLUM_WL_TEST_DRAG") || getenv("VOLUM_WL_TEST_CLOSE");
   if (kTestLog)
     fprintf(stderr, "[resize] ToplevelResized %d x %d (current logical %d x %d)\n", width, height,
             mLogicalWidth, mLogicalHeight);
@@ -1199,9 +1200,11 @@ void WaylandEditor::ToplevelResized(int width, int height)
     return; // nothing to scale from yet; the next configure will
 
   // VoLum: the compositor (or the user at the title bar) sized the window. Like the corner resizer in
-  // Scale mode, keep the editor's size and turn the size change into a draw scale change - the same
-  // ratio the window grew by, the smaller of the two axes - so the UI follows the window instead of
-  // leaving design-size content floating in the enlarged frame.
+  // Scale mode, the zoom is the ratio the window grew by - the smaller of the two axes - so the UI
+  // follows the window instead of leaving design-size content floating in the enlarged frame. The
+  // axis the ratio does not cover goes into the editor's size, the way the X11 layer absorbs the
+  // aspect on a ConfigureNotify: the committed buffer then matches the proposal exactly, which the
+  // compositor demands - a smaller buffer leaves the window it sized around it, black-filled.
   const float drawScale = mG->GetDrawScale();
   const float newScale =
     oldW > 0.f && oldH > 0.f
@@ -1226,10 +1229,16 @@ void WaylandEditor::ToplevelResized(int width, int height)
   }
 
   // Coalesced to the frame tick exactly like a corner-resizer drag, so the burst of configures that
-  // comes with an interactive title-bar drag applies one paced resize per frame.
+  // comes with an interactive title-bar drag applies one paced resize per frame. The editor size is
+  // the proposal divided by the zoom (editor units times draw scale times the plug-in scale are the
+  // logical pixels), so the buffer the flush commits lands on the proposed size itself.
+  const float pixelsPerEditor = newScale * mInitialScale;
+  const int editorW = static_cast<int>(static_cast<float>(width) / pixelsPerEditor + 0.5f);
+  const int editorH = static_cast<int>(static_cast<float>(height) / pixelsPerEditor + 0.5f);
+
   if (kTestLog)
-    fprintf(stderr, "[resize] queue platform resize scale=%.4f (editor %d x %d)\n", newScale, mG->Width(), mG->Height());
-  mG->QueuePlatformResize(mG->Width(), mG->Height(), newScale);
+    fprintf(stderr, "[resize] queue platform resize scale=%.4f (editor %d x %d)\n", newScale, editorW, editorH);
+  mG->QueuePlatformResize(editorW, editorH, newScale);
 }
 
 void WaylandEditor::ToplevelClose(void* data, xdg_toplevel* toplevel)
