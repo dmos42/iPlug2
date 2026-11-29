@@ -984,6 +984,7 @@ void WaylandEditor::PumpEvents(int timeoutMs)
 
   if (wl_display_flush(mDisplay) < 0 && errno != EAGAIN)
   {
+    fprintf(stderr, "IGraphicsWayland: display flush failed, errno=%d (%s)\n", errno, strerror(errno));
     wl_display_cancel_read(mDisplay);
     mWindowClosed = true;
     mG->mUIThreadRun = false;
@@ -997,6 +998,7 @@ void WaylandEditor::PumpEvents(int timeoutMs)
   {
     if (wl_display_read_events(mDisplay) < 0)
     {
+      fprintf(stderr, "IGraphicsWayland: display read_events failed, errno=%d (%s)\n", errno, strerror(errno));
       mWindowClosed = true;
       mG->mUIThreadRun = false;
     }
@@ -1006,6 +1008,7 @@ void WaylandEditor::PumpEvents(int timeoutMs)
 
   if (wl_display_dispatch_pending(mDisplay) < 0)
   {
+    fprintf(stderr, "IGraphicsWayland: display dispatch failed, errno=%d (%s)\n", errno, strerror(errno));
     mWindowClosed = true;
     mG->mUIThreadRun = false;
   }
@@ -1124,6 +1127,11 @@ void WaylandEditor::ToplevelConfigure(void* data, xdg_toplevel* toplevel, int32_
 
 void WaylandEditor::ToplevelResized(int width, int height)
 {
+  static const bool kTestLog = getenv("VOLUM_WL_TEST_MAXIMIZE") || getenv("VOLUM_WL_TEST_RESIZE");
+  if (kTestLog)
+    fprintf(stderr, "[resize] ToplevelResized %d x %d (current logical %d x %d)\n", width, height,
+            mLogicalWidth, mLogicalHeight);
+
   if (width <= 0 || height <= 0)
     return; // a state change with no size attached; our size stands
 
@@ -1151,6 +1159,8 @@ void WaylandEditor::ToplevelResized(int width, int height)
 
   if (newScale <= 0.f || std::fabs(newScale - drawScale) < 0.001f)
   {
+    if (kTestLog)
+      fprintf(stderr, "[resize] fallback Resize (newScale=%.4f drawScale=%.4f)\n", newScale, drawScale);
     // The first size-attached configure (before any size of ours exists), an aspect-only change, or
     // a scale clipped elsewhere: keep the draw scale and resize the editor to the window the way the
     // X11 layer pushes a ConfigureNotify, without asking the platform to resize the window again.
@@ -1166,11 +1176,14 @@ void WaylandEditor::ToplevelResized(int width, int height)
 
   // Coalesced to the frame tick exactly like a corner-resizer drag, so the burst of configures that
   // comes with an interactive title-bar drag applies one paced resize per frame.
+  if (kTestLog)
+    fprintf(stderr, "[resize] queue platform resize scale=%.4f (editor %d x %d)\n", newScale, mG->Width(), mG->Height());
   mG->QueuePlatformResize(mG->Width(), mG->Height(), newScale);
 }
 
 void WaylandEditor::ToplevelClose(void* data, xdg_toplevel* toplevel)
 {
+  fprintf(stderr, "IGraphicsWayland: toplevel close requested by compositor\n");
   WaylandEditor* self = static_cast<WaylandEditor*>(data);
   self->mWindowClosed = true;
   self->mG->mUIThreadRun = false;
