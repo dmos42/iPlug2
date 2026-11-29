@@ -42,6 +42,15 @@ public:
 
   void ProcessBlock(T** inputs, T** outputs, int nFrames)
   {
+    // Same zero-latency case as ClearBuffer(): the buffer is empty, Get() null,
+    // and mWriteAddress %= mDTSamples would divide by zero - pass through.
+    if (mDTSamples == 0 || mNInChans == 0)
+    {
+      for (auto c = 0; c < mNInChans && c < mNOutChans; c++)
+        memcpy(outputs[c], inputs[c], nFrames * sizeof(T));
+      return;
+    }
+
     T* buffer = mBuffer.Get();
 
     for (auto s = 0 ; s < nFrames; ++s)
