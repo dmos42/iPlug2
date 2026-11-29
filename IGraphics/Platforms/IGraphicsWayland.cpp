@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
@@ -570,7 +571,7 @@ bool WaylandEditor::Connect()
   // be acknowledged before any buffer may be attached.
   const auto configureDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kConnectTimeoutMS);
 
-  while (!mConfigured && std::chrono::steady_clock::now() < configureDeadline)
+  while (!mConfigured && mG->mUIThreadRun && std::chrono::steady_clock::now() < configureDeadline)
   {
     if (wl_display_roundtrip(mDisplay) < 0)
     {
@@ -941,8 +942,11 @@ bool WaylandEditor::UIRoop()
   long resizeAt = 0, resizeW = 0, resizeH = 0;
   const char* testResize = getenv("VOLUM_WL_TEST_RESIZE");
 
-  if (testResize)
-    sscanf(testResize, "%ld:%ldx%ld", &resizeAt, &resizeW, &resizeH);
+  if (testResize && sscanf(testResize, "%ld:%ldx%ld", &resizeAt, &resizeW, &resizeH) != 3)
+  {
+    fprintf(stderr, "VOLUM_WL_TEST_RESIZE attendu <secondes>:<w>x<h>, lu '%s'\n", testResize);
+    testResize = nullptr;
+  }
 
   const char* testClose = getenv("VOLUM_WL_TEST_CLOSE");
   const long closeAt = testClose ? strtol(testClose, nullptr, 10) : 0;
@@ -953,8 +957,12 @@ bool WaylandEditor::UIRoop()
   long dragAt = 0, dragW = 0, dragH = 0, dragSteps = 60;
   const char* testDrag = getenv("VOLUM_WL_TEST_DRAG");
 
-  if (testDrag)
-    sscanf(testDrag, "%ld:%ldx%ld:%ld", &dragAt, &dragW, &dragH, &dragSteps);
+  if (testDrag && sscanf(testDrag, "%ld:%ldx%ld:%ld", &dragAt, &dragW, &dragH, &dragSteps) < 3)
+  {
+    fprintf(stderr, "VOLUM_WL_TEST_DRAG attendu <secondes>:<w>x<h>[:<steps>], lu '%s'\n", testDrag);
+    testDrag = nullptr;
+    dragAt = 0;
+  }
 
   long dragDone = 0;
   const int mStartLogicalWidth = mLogicalWidth, mStartLogicalHeight = mLogicalHeight;
@@ -1834,7 +1842,11 @@ bool WaylandEditor::GetTextFromClipboard(WDL_String& str)
   for (;;)
   {
     struct pollfd pfd = { fds[0], POLLIN, 0 };
-    const int ret = poll(&pfd, 1, 1000);
+    int ret;
+
+    do
+      ret = poll(&pfd, 1, 1000);
+    while (ret < 0 && errno == EINTR);
 
     if (ret <= 0)
       break;
@@ -2003,7 +2015,9 @@ void WaylandEditor::OnDisplayTimer()
   if (beatThisSwap)
     fprintf(stderr, "[swap] swap %d done\n", swaps);
 
-  DeactivateGLContext();
+  // The UI thread is this context's only owner: keep it current between frames
+  // instead of paying an eglMakeCurrent pair for every swap. DestroyGLContext
+  // releases it at teardown.
 }
 
 // Optional frame dump for the Linux test harness: VOLUM_LINUX_CAPTURE=/tmp/frame
