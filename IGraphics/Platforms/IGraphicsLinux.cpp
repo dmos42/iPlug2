@@ -31,6 +31,7 @@
 #include <thread>
 
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 #ifdef VOLUM_HAVE_PORTAL
@@ -634,7 +635,10 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   {
     mWayland = new WaylandEditor(this);
     mUIThreadRun = true;
-    mUIThread = std::thread([this] { mWayland->UIRoop(); });
+    mUIThread = std::thread([this] {
+      SetUIThreadScheduling();
+      mWayland->UIRoop();
+    });
 
     const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
 
@@ -798,7 +802,10 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   // owns both the window and the context for the whole life of the editor.
   mGLInitPending = true;
   mUIThreadRun = true;
-  mUIThread = std::thread([this] { UIRoop(); });
+  mUIThread = std::thread([this] {
+    SetUIThreadScheduling();
+    UIRoop();
+  });
 
   return GetWindow();
 }
@@ -986,6 +993,23 @@ void IGraphicsLinux::StopUIThread()
     mUIThread.detach();
 
   RegisterTimerDispatcher(false);
+}
+
+void IGraphicsLinux::SetUIThreadScheduling()
+{
+  // The audio path runs on the host's main thread at the ordinary scheduler
+  // weight, while this thread - and any worker threads the GL stack spawns from
+  // it - redraws the whole editor every frame, continuously, because the meters
+  // keep it dirty. A software renderer then takes whole cores and the audio
+  // blocks start missing their deadline, which is heard as pops in the sound.
+  // Dropping this thread by ten nice levels keeps the scheduler feeding the
+  // audio thread first whenever both want the same core. Raising the nice value
+  // needs no privilege, so this never fails where it matters.
+  const int rc = setpriority(PRIO_PROCESS, 0, 10);
+
+  if (getenv("VOLUM_WL_TEST_HEARTBEAT") || getenv("VOLUM_WL_TEST_RESIZE") || getenv("VOLUM_WL_TEST_CLOSE"))
+    fprintf(stderr, "[sched] thread nice %d (setpriority %s, errno %d)\n", getpriority(PRIO_PROCESS, 0),
+            rc == 0 ? "ok" : "ECHEC", errno);
 }
 
 void IGraphicsLinux::UIRoop()

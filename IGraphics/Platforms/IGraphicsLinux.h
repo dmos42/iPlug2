@@ -118,6 +118,11 @@ private:
   void CreateGLContext();
   void DestroyGLContext();
 
+  /** Drop the editor's thread ten nice levels, so a heavy render - a software
+   * GL stack redrawing the meters at full frame rate - yields the cores to the
+   * audio thread the host runs its ALSA blocks on. */
+  void SetUIThreadScheduling();
+
   /** Make this thread own the GL context, and say whether it succeeded: a false return means
    * no GL call may be issued, because a call without a current context is dropped by the
    * driver or crashes inside it, and a crash here would take the host down with it. */
