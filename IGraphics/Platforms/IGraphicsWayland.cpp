@@ -1148,7 +1148,25 @@ void WaylandEditor::PlatformResize(bool parentHasResized)
   wl_egl_window_resize(static_cast<wl_egl_window*>(mEglWindow), bufferWidth, bufferHeight, 0, 0);
 
   if (mViewport)
-    wp_viewport_set_destination(mViewport, mLogicalWidth, mLogicalHeight);
+  {
+    // The destination describes the buffer being committed, not the newest
+    // configure: a configure that lands between the queue and this flush would
+    // otherwise have the viewport promise the compositor a size the buffer does
+    // not hold, and KWin keeps its window at the proposal with the older surface
+    // floating inside it. mLogical follows the commit, so the echo guard in
+    // ToplevelResized() compares against the size actually on screen.
+    const int destWidth = std::max(1, static_cast<int>(std::lround(static_cast<double>(bufferWidth) / mSessionScale)));
+    const int destHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(bufferHeight) / mSessionScale)));
+    wp_viewport_set_destination(mViewport, destWidth, destHeight);
+    mLogicalWidth = destWidth;
+    mLogicalHeight = destHeight;
+
+    static const bool kTestLog = getenv("VOLUM_WL_TEST_MAXIMIZE") || getenv("VOLUM_WL_TEST_RESIZE") ||
+                                 getenv("VOLUM_WL_TEST_DRAG") || getenv("VOLUM_WL_TEST_CLOSE");
+    if (kTestLog)
+      fprintf(stderr, "[resize] platform buffer %d x %d, viewport destination %d x %d\n", bufferWidth,
+              bufferHeight, destWidth, destHeight);
+  }
   else if (mSessionScale > 1.f)
   {
     // Without a viewport the compositor derives the visible size from the
@@ -1181,8 +1199,9 @@ void WaylandEditor::ToplevelResized(int width, int height)
   static const bool kTestLog = getenv("VOLUM_WL_TEST_MAXIMIZE") || getenv("VOLUM_WL_TEST_RESIZE") ||
                                getenv("VOLUM_WL_TEST_DRAG") || getenv("VOLUM_WL_TEST_CLOSE");
   if (kTestLog)
-    fprintf(stderr, "[resize] ToplevelResized %d x %d (current logical %d x %d)\n", width, height,
-            mLogicalWidth, mLogicalHeight);
+    fprintf(stderr, "[resize] ToplevelResized %d x %d (current logical %d x %d, session %.3f preferred %.3f screen %.3f draw %.3f)\n",
+            width, height, mLogicalWidth, mLogicalHeight, mSessionScale, mPreferredScale,
+            mG->GetScreenScale(), mG->GetDrawScale());
 
   if (width <= 0 || height <= 0)
     return; // a state change with no size attached; our size stands
@@ -1190,11 +1209,12 @@ void WaylandEditor::ToplevelResized(int width, int height)
   if (width == mLogicalWidth && height == mLogicalHeight)
     return;
 
+  // mLogicalWidth/Height are not updated here: they track what was last
+  // committed (PlatformResize() sets them from the buffer it resized), so both
+  // the echo guard above and the ratio below compare against the size actually
+  // on screen, and the flush lands the buffer on this proposal exactly.
   const float oldW = static_cast<float>(mLogicalWidth);
   const float oldH = static_cast<float>(mLogicalHeight);
-
-  mLogicalWidth = width;
-  mLogicalHeight = height;
 
   if (oldW <= 0.f || oldH <= 0.f)
     return; // nothing to scale from yet; the next configure will
@@ -1220,11 +1240,17 @@ void WaylandEditor::ToplevelResized(int width, int height)
     // X11 layer pushes a ConfigureNotify, without asking the platform to resize the window again.
     // Surface-space pixels are the buffer divided by the session scale, so the editor size comes out
     // in the same units the X11 path computes.
+    // The buffer the flush commits must still land on the proposal itself
+    // (proposal x mSessionScale surface pixels), so the editor size divides the
+    // proposal by the draw scale as well - dividing by the screen scale alone
+    // leaves the buffer drawScale times too big, and the content shrunk to fit
+    // inside a window the compositor sized for the proposal.
     const float surfaceW = static_cast<float>(width) * mSessionScale;
     const float surfaceH = static_cast<float>(height) * mSessionScale;
+    const float editorUnitsPerSurfacePixel = mG->GetDrawScale() * mG->GetScreenScale();
 
-    mG->Resize(static_cast<int>(surfaceW / mG->GetScreenScale() + 0.5f),
-               static_cast<int>(surfaceH / mG->GetScreenScale() + 0.5f), mG->GetDrawScale(), false);
+    mG->Resize(static_cast<int>(surfaceW / editorUnitsPerSurfacePixel + 0.5f),
+               static_cast<int>(surfaceH / editorUnitsPerSurfacePixel + 0.5f), mG->GetDrawScale(), false);
     return;
   }
 

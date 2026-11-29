@@ -1259,8 +1259,13 @@ bool IGraphicsLinux::HandleEvent(void* pEvent)
         {
           // Aspect-only change (or the scale is clipped elsewhere): keep the draw scale and resize the
           // editor to the window without asking the platform to resize the window again (Resize()'s
-          // platform step would loop).
-          Resize(static_cast<int>(w / GetPlatformWindowScale()), static_cast<int>(h / GetPlatformWindowScale()),
+          // platform step would loop). The editor size divides by the draw scale as well, so the
+          // drawable PlatformResize() sizes comes out at exactly the window's pixels and its
+          // XResizeWindow() is the no-op the WM already fulfilled - dividing by the screen scale alone
+          // would make it ask for drawScale times the window and loop on the ConfigureNotify.
+          const float editorUnitsPerPixel = GetDrawScale() * GetPlatformWindowScale();
+
+          Resize(static_cast<int>(w / editorUnitsPerPixel + 0.5f), static_cast<int>(h / editorUnitsPerPixel + 0.5f),
                  GetDrawScale(), false);
         }
         else
