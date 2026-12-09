@@ -767,7 +767,7 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   }
   else
   {
-    const Atom xaWmDeleteWindow = InternAtomCached(dpy, "WM_DELETE_WINDOW");
+    Atom xaWmDeleteWindow = InternAtomCached(dpy, "WM_DELETE_WINDOW");  // non-const: XSetWMProtocols takes Atom*
     XSetWMProtocols(dpy, static_cast<Window>(mXWindow), &xaWmDeleteWindow, 1);
 
     const char* title = "iPlug2 plug-in";
