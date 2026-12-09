@@ -216,7 +216,10 @@ private:
   std::string mClipText;
   unsigned long mClipWindow = 0;     // Window
   std::string mClipReply;
-  bool mClipReplyDone = false;
+  std::atomic<bool> mClipReplyDone { false };
+  // Guards the four members above: SetTextInClipboard may run on a worker
+  // thread while the UI thread serves a SelectionRequest from mClipText.
+  std::mutex mClipMutex;
 
   // The native Wayland layer, for an editor opened with no parent on a Wayland
   // session. Null when this editor is an X11/XEmbed window. Owned here, work

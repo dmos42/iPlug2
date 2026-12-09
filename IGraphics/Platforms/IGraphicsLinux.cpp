@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
 
@@ -62,16 +63,30 @@ namespace {
 
 constexpr long kXEmbedVersion = 0;
 constexpr long kXEmbedEmbeddedNotify = 0;
-constexpr long kXEmbedWindowActivate = 2;
+constexpr long kXEmbedWindowActivate = 1;
 constexpr long kXEmbedRequestFocus = 3;
 constexpr long kXEmbedFocusIn = 4;
 constexpr long kXEmbedFocusOut = 5;
 constexpr long kXEmbedInfoSupportsXEmbed = 1L << 0;
 constexpr long kXEmbedInfoHandlesFocus = 1L << 1;
 
-// Used when sending the embed notification to the host's container window, matching
-// what Qt/GTK do (XSendEvent masks are a filter, not a subscription).
-constexpr long kSelectionRedirectMask = 1L << 21;
+
+// Atoms are interned per Display and cached: a plain function-local static would
+// bind the name to whichever Display opened first, and a second Display (tests
+// open and close several; a host can too) would then read a foreign handle.
+inline Atom InternAtomCached(Display* dpy, const char* name)
+{
+  static std::mutex mutex;
+  static std::map<std::pair<Display*, std::string>, Atom> cache;
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto key = std::make_pair(dpy, std::string(name));
+  const auto it = cache.find(key);
+  if (it != cache.end())
+    return it->second;
+  const Atom atom = XInternAtom(dpy, name, False);
+  cache.emplace(key, atom);
+  return atom;
+}
 
 constexpr int kDoubleClickIntervalMS = 400;
 constexpr int kDoubleClickDistancePx = 6;
@@ -694,7 +709,6 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   attrs.colormap = static_cast<Colormap>(mColormap);
   attrs.border_pixel = BlackPixel(dpy, mScreen);
   attrs.background_pixel = BlackPixel(dpy, mScreen);
-  attrs.override_redirect = mEmbedded ? False : False;
   attrs.event_mask = ExposureMask | StructureNotifyMask | VisibilityChangeMask | ButtonPressMask | ButtonReleaseMask
                    | PointerMotionMask | LeaveWindowMask | KeyPressMask | KeyReleaseMask | FocusChangeMask
                    | PropertyChangeMask;
@@ -710,7 +724,7 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
 
   mXWindow = static_cast<unsigned long>(
       XCreateWindow(dpy, static_cast<Window>(mParentWindow), mXOffset, mYOffset, w > 0 ? w : 1, h > 0 ? h : 1, 0, depth,
-                    InputOutput, visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask | CWOverrideRedirect,
+                    InputOutput, visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask,
                     &attrs));
 
   if (!mXWindow)
@@ -722,8 +736,8 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   mLastWidth = w;
   mLastHeight = h;
 
-  static Atom xaXEmbedInfo = XInternAtom(dpy, "_XEMBED_INFO", False);
-  static Atom xaXEmbed = XInternAtom(dpy, "_XEMBED", False);
+  const Atom xaXEmbedInfo = InternAtomCached(dpy, "_XEMBED_INFO");
+  const Atom xaXEmbed = InternAtomCached(dpy, "_XEMBED");
 
   const long embedInfo[2] = { kXEmbedVersion, kXEmbedInfoSupportsXEmbed | kXEmbedInfoHandlesFocus };
   XChangeProperty(dpy, static_cast<Window>(mXWindow), xaXEmbedInfo, xaXEmbedInfo, 32, PropModeReplace,
@@ -753,7 +767,7 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   }
   else
   {
-    static Atom xaWmDeleteWindow = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    const Atom xaWmDeleteWindow = InternAtomCached(dpy, "WM_DELETE_WINDOW");
     XSetWMProtocols(dpy, static_cast<Window>(mXWindow), &xaWmDeleteWindow, 1);
 
     const char* title = "iPlug2 plug-in";
@@ -771,8 +785,8 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
     // only two properties that connect a window to a process are these. Without
     // them a chooser opens, but on its own rather than as a child of the editor: it
     // does not raise with it, and does not go away with it.
-    static Atom xaNetWmPid = XInternAtom(dpy, "_NET_WM_PID", False);
-    static Atom xaWmClientMachine = XInternAtom(dpy, "WM_CLIENT_MACHINE", False);
+    const Atom xaNetWmPid = InternAtomCached(dpy, "_NET_WM_PID");
+    const Atom xaWmClientMachine = InternAtomCached(dpy, "WM_CLIENT_MACHINE");
 
     const long pid = static_cast<long>(getpid());
     XChangeProperty(dpy, static_cast<Window>(mXWindow), xaNetWmPid, XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&pid), 1);
@@ -833,6 +847,12 @@ void IGraphicsLinux::DestroyWindow()
     XUnmapWindow(dpy, wnd);
     XDestroyWindow(dpy, wnd);
     XFlush(dpy);
+
+    if (mColormap)
+    {
+      XFreeColormap(dpy, static_cast<Colormap>(mColormap));
+      mColormap = 0;
+    }
   }
 
   mXWindow = 0;
@@ -853,14 +873,16 @@ void IGraphicsLinux::CloseWindow()
   }
 #endif
 
-  if (mDisplay && mPrevXErrorHandler)
-  {
-    XSetErrorHandler(reinterpret_cast<XErrorHandler>(mPrevXErrorHandler));
-    mPrevXErrorHandler = nullptr;
-  }
-
   if (!mXWindow)
+  {
+    // Nothing left to tear down; the host's handler still comes back.
+    if (mDisplay && mPrevXErrorHandler)
+    {
+      XSetErrorHandler(reinterpret_cast<XErrorHandler>(mPrevXErrorHandler));
+      mPrevXErrorHandler = nullptr;
+    }
     return;
+  }
 
   HideMessageBox();
 
@@ -868,6 +890,15 @@ void IGraphicsLinux::CloseWindow()
   OnViewDestroyed();
   DestroyGLContext();
   DestroyWindow();
+
+  // The handler comes back only after our last X request: a DestroyWindow on a
+  // window the host already tore down would otherwise surface through the
+  // host's handler, and some hosts exit() on any X error.
+  if (mDisplay && mPrevXErrorHandler)
+  {
+    XSetErrorHandler(reinterpret_cast<XErrorHandler>(mPrevXErrorHandler));
+    mPrevXErrorHandler = nullptr;
+  }
 }
 
 // MARK: - Resize
@@ -1423,7 +1454,7 @@ bool IGraphicsLinux::HandleEvent(void* pEvent)
 
     case ClientMessage:
     {
-      static Atom xaXEmbed = XInternAtom(dpy, "_XEMBED", False);
+      const Atom xaXEmbed = InternAtomCached(dpy, "_XEMBED");
 
       if (ev.xclient.message_type == xaXEmbed)
       {
@@ -1464,10 +1495,16 @@ bool IGraphicsLinux::HandleEvent(void* pEvent)
     case DestroyNotify:
       if (ev.xdestroywindow.window == static_cast<Window>(mXWindow))
       {
-        // The host tore the editor down under us: drop the handle, the GL context goes
-        // with the window, and stop pumping.
+        // The host tore the editor down under us: drop the handle, free the GL
+        // context (X window destruction does not destroy GLX contexts), and stop
+        // pumping. We are on the UI thread, so glX calls are safe here.
         mXWindow = 0;
-        mGLXContext = nullptr;
+        if (mGLXContext)
+        {
+          glXMakeCurrent(dpy, None, nullptr);
+          glXDestroyContext(dpy, static_cast<GLXContext>(mGLXContext));
+          mGLXContext = nullptr;
+        }
         mGLCurrent = false;
         mUIThreadRun = false;
         return false;
@@ -2356,11 +2393,19 @@ void IGraphicsLinux::ServeClipboardRequest(void* pRequestEvent)
   reply.xselection.property = None;
   reply.xselection.time = req.time;
 
-  static Atom xaTargets = XInternAtom(dpy, "TARGETS", False);
-  static Atom xaUtf8String = XInternAtom(dpy, "UTF8_STRING", False);
-  static Atom xaString = XA_STRING;
+  const Atom xaTargets = InternAtomCached(dpy, "TARGETS");
+  const Atom xaUtf8String = InternAtomCached(dpy, "UTF8_STRING");
+  const Atom xaString = XA_STRING;
 
-  if (req.property != None && !mClipText.empty())
+  // Copy the text out under the mutex so a concurrent paste cannot reassign it
+  // mid-XChangeProperty.
+  std::string clip;
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    clip = mClipText;
+  }
+
+  if (req.property != None && !clip.empty())
   {
     if (req.target == xaTargets)
     {
@@ -2372,7 +2417,7 @@ void IGraphicsLinux::ServeClipboardRequest(void* pRequestEvent)
     {
       const Atom type = req.target == AnyPropertyType ? xaString : req.target;
       XChangeProperty(dpy, req.requestor, req.property, type, 8, PropModeReplace,
-                      reinterpret_cast<const unsigned char*>(mClipText.data()), static_cast<int>(mClipText.size()));
+                      reinterpret_cast<const unsigned char*>(clip.data()), static_cast<int>(clip.size()));
     }
     else
     {
@@ -2399,9 +2444,12 @@ bool IGraphicsLinux::SetTextInClipboard(const char* str)
   if (!dpy || !mXWindow || !str)
     return false;
 
-  mClipText.assign(str);
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    mClipText.assign(str);
+  }
 
-  static Atom xaClipboard = XInternAtom(dpy, "CLIPBOARD", False);
+  const Atom xaClipboard = InternAtomCached(dpy, "CLIPBOARD");
   XSetSelectionOwner(dpy, xaClipboard, static_cast<Window>(mXWindow), CurrentTime);
   XFlush(dpy);
 
@@ -2413,25 +2461,48 @@ void IGraphicsLinux::ReadClipboardReply(void* pEvent)
   Display* dpy = static_cast<Display*>(mDisplay);
   XEvent& ev = *static_cast<XEvent*>(pEvent);
 
-  mClipReplyDone = true;
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    mClipReplyDone = true;
+  }
 
   if (ev.xselection.property == None || !mClipWindow)
     return;
 
-  Atom actualType = None;
-  int actualFormat = 0;
-  unsigned long nItems = 0, bytesAfter = 0;
-  unsigned char* data = nullptr;
-
-  const Status ok = XGetWindowProperty(dpy, static_cast<Window>(mClipWindow), ev.xselection.property, 0, 65536, True,
-                                       AnyPropertyType, &actualType, &actualFormat, &nItems, &bytesAfter, &data);
-
-  if (ok == Success && data)
+  // Read offset by offset until the owner reports nothing left: a single
+  // 65536-unit request caps the clipboard at 256 KiB, which a long text paste
+  // can exceed. Still no INCR negotiation - the owner wrote the whole property
+  // at once, so the offsets are stable between reads.
+  std::string text;
+  long offset = 0;
+  for (;;)
   {
-    const unsigned long bytes = nItems * (static_cast<unsigned long>(actualFormat) / 8);
-    if (bytes)
-      mClipReply.assign(reinterpret_cast<const char*>(data), bytes);
-    XFree(data);
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nItems = 0, bytesAfter = 0;
+    unsigned char* data = nullptr;
+
+    const Status ok = XGetWindowProperty(dpy, static_cast<Window>(mClipWindow), ev.xselection.property, offset, 65536,
+                                         False, AnyPropertyType, &actualType, &actualFormat, &nItems, &bytesAfter,
+                                         &data);
+    if (ok != Success)
+      break;
+    if (data)
+    {
+      const unsigned long bytes = nItems * (static_cast<unsigned long>(actualFormat) / 8);
+      text.append(reinterpret_cast<const char*>(data), bytes);
+      XFree(data);
+      // The offset is counted in 32-bit units regardless of the property format.
+      offset += static_cast<long>((bytes + 3) / 4);
+    }
+    if (bytesAfter == 0)
+      break;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    mClipReply = std::move(text);
+    mClipReplyDone = true;
   }
 
   XDeleteProperty(dpy, static_cast<Window>(mClipWindow), ev.xselection.property);
@@ -2453,8 +2524,8 @@ bool IGraphicsLinux::GetTextFromClipboard(WDL_String& str)
   if (!dpy)
     return false;
 
-  static Atom xaClipboard = XInternAtom(dpy, "CLIPBOARD", False);
-  static Atom xaUtf8String = XInternAtom(dpy, "UTF8_STRING", False);
+  const Atom xaClipboard = InternAtomCached(dpy, "CLIPBOARD");
+  const Atom xaUtf8String = InternAtomCached(dpy, "UTF8_STRING");
 
   const Window owner = XGetSelectionOwner(dpy, xaClipboard);
 
@@ -2474,11 +2545,14 @@ bool IGraphicsLinux::GetTextFromClipboard(WDL_String& str)
   if (scratch == None)
     return false;
 
-  const Atom property = XInternAtom(dpy, "IPLUG2_CLIPBOARD_TMP", False);
+  const Atom property = InternAtomCached(dpy, "IPLUG2_CLIPBOARD_TMP");
 
-  mClipReply.clear();
-  mClipReplyDone = false;
-  mClipWindow = static_cast<unsigned long>(scratch);
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    mClipReply.clear();
+    mClipReplyDone = false;
+    mClipWindow = static_cast<unsigned long>(scratch);
+  }
 
   XConvertSelection(dpy, xaClipboard, xaUtf8String, property, scratch, CurrentTime);
   XFlush(dpy);
@@ -2493,10 +2567,15 @@ bool IGraphicsLinux::GetTextFromClipboard(WDL_String& str)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
 
-  if (mClipReplyDone && mClipReply.empty())
+  bool retryWithLegacy = false;
   {
+    std::lock_guard<std::mutex> lock(mClipMutex);
     // The owner may only offer STRING; retry once with the legacy target.
-    mClipReplyDone = false;
+    retryWithLegacy = mClipReplyDone && mClipReply.empty();
+    mClipReplyDone = mClipReplyDone && !mClipReply.empty();
+  }
+  if (retryWithLegacy)
+  {
     XConvertSelection(dpy, xaClipboard, XA_STRING, property, scratch, CurrentTime);
     XFlush(dpy);
 
@@ -2511,11 +2590,19 @@ bool IGraphicsLinux::GetTextFromClipboard(WDL_String& str)
 
   XDestroyWindow(dpy, scratch);
   XFlush(dpy);
-  mClipWindow = 0;
 
-  str.Set(mClipReply.c_str());
+  bool got = false;
+  std::string reply;
+  {
+    std::lock_guard<std::mutex> lock(mClipMutex);
+    mClipWindow = 0;
+    got = !mClipReply.empty();
+    reply = std::move(mClipReply);
+  }
 
-  return !mClipReply.empty();
+  str.Set(reply.c_str());
+
+  return got;
 }
 
 bool IGraphicsLinux::SetFilePathInClipboard(const char* path)
